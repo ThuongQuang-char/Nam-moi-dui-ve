@@ -1,0 +1,961 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Waterfall Canyon — Rich Pixel Art 640×360 (60FPS)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100vw; height: 100vh; overflow: hidden;
+      background: #04070f;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #f1f5f9; user-select: none;
+    }
+    #viewport {
+      position: relative; width: 100vw; height: 100vh; overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #111932 0%, #050814 75%, #03050c 100%);
+      display: flex; align-items: center; justify-content: center; padding: 12px;
+    }
+    #display-canvas {
+      display: block; max-width: 100%; max-height: 100%; width: auto; height: auto;
+      image-rendering: -moz-crisp-edges; image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated; image-rendering: crisp-edges;
+      border-radius: 8px;
+      box-shadow: 0 20px 64px rgba(0,0,0,0.78), 0 0 0 1px rgba(255,255,255,0.08);
+    }
+    #top-progress {
+      position: fixed; top: 0; left: 0; width: 100%; height: 2px;
+      background: rgba(255,255,255,0.12); z-index: 30; pointer-events: none;
+    }
+    #top-progress-fill {
+      height: 100%; width: 0%;
+      background: linear-gradient(90deg, #bae6fd 0%, #60a5fa 42%, #f9a8d4 76%, #fde047 100%);
+      box-shadow: 0 0 10px rgba(249,168,212,0.72);
+    }
+    #timer-hud {
+      position: fixed; top: 10px; right: 12px; z-index: 25; pointer-events: none;
+      display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600;
+      letter-spacing: 0.04em; color: rgba(248,250,252,0.95);
+      background: rgba(6,10,18,0.48); border: 1px solid rgba(255,255,255,0.18);
+      backdrop-filter: blur(6px); padding: 4px 10px; border-radius: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    #season-pill {
+      font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em;
+      padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,0.14); color: #e2e8f0;
+    }
+    #stats-hud {
+      position: fixed; bottom: 10px; left: 12px; z-index: 25; pointer-events: none;
+      display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+      font-size: 11px; color: rgba(241,245,249,0.94);
+      text-shadow: 0 1px 2px rgba(0,0,0,0.95);
+    }
+    #stats-hud .muted { color: rgba(226,232,240,0.74); }
+    #ctrl-hud {
+      position: fixed; bottom: 10px; right: 12px; z-index: 25;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .hud-btn {
+      appearance: none; background: rgba(6,10,18,0.48);
+      border: 1px solid rgba(255,255,255,0.18); color: rgba(241,245,249,0.94);
+      font-family: inherit; font-size: 11px; font-weight: 500;
+      padding: 5px 10px; border-radius: 6px; cursor: pointer;
+      backdrop-filter: blur(6px); transition: background 0.15s ease;
+    }
+    .hud-btn:hover { background: rgba(255,255,255,0.2); }
+    .hud-btn:active { transform: scale(0.96); }
+  </style>
+</head>
+<body>
+  <div id="viewport">
+    <div id="top-progress"><div id="top-progress-fill"></div></div>
+    <div id="timer-hud">
+      <span id="season-pill">Winter Day</span>
+      <span id="countdown">20.00s</span>
+    </div>
+    <canvas id="display-canvas"></canvas>
+    <div id="stats-hud">
+      <span style="color:#cbd5e1;">640×360 PX</span>
+      <span id="stat-phase" style="font-weight:600;">winter day</span>
+      <span class="muted">fps <b id="stat-fps" style="color:#4ade80;font-weight:600;">60</b></span>
+      <span id="stat-extra-label" class="muted">snow <b style="color:#f8fafc;font-weight:600;">520</b></span>
+    </div>
+    <div id="ctrl-hud">
+      <button id="btn-music" class="hud-btn">Music: Off</button>
+      <button id="btn-pause" class="hud-btn">Pause</button>
+      <button id="btn-replay" class="hud-btn">Replay</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const PW = 640;
+      const PH = 360;
+      const LOOP_SEC = 20.0;
+      const TIME_SCALE = 0.58; // Chậm rãi, mượt hơn
+
+      const displayCanvas = document.getElementById('display-canvas');
+      const dCtx = displayCanvas.getContext('2d', { alpha: false });
+
+      const bufCanvas = document.createElement('canvas');
+      bufCanvas.width = PW;
+      bufCanvas.height = PH;
+      const ctx = bufCanvas.getContext('2d', { alpha: false });
+
+      const bgCanvas = document.createElement('canvas');
+      bgCanvas.width = PW;
+      bgCanvas.height = PH;
+      const bgCtx = bgCanvas.getContext('2d', { alpha: false });
+      const bgImg = bgCtx.createImageData(PW, PH);
+      const bgPx = bgImg.data;
+
+      const elProgress = document.getElementById('top-progress-fill');
+      const elCountdown = document.getElementById('countdown');
+      const elSeasonPill = document.getElementById('season-pill');
+      const elPhase = document.getElementById('stat-phase');
+      const elFps = document.getElementById('stat-fps');
+      const elExtra = document.getElementById('stat-extra-label');
+      const btnMusic = document.getElementById('btn-music');
+      const btnPause = document.getElementById('btn-pause');
+      const btnReplay = document.getElementById('btn-replay');
+
+      const TAU = Math.PI * 2;
+      const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const smooth = (t) => { const x = clamp(t, 0, 1); return x * x * (3 - 2 * x); };
+      const smoothstep = (e0, e1, x) => smooth((x - e0) / (e1 - e0));
+      const lerpC = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+      const rgb = (r, g, b, a = 1) => a >= 1
+        ? `rgb(${r|0},${g|0},${b|0})`
+        : `rgba(${r|0},${g|0},${b|0},${a.toFixed(2)})`;
+      const pxRect = (x, y, w, h) => ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+
+      function hash2(x, y) {
+        const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+        return h - Math.floor(h);
+      }
+      function vNoise(x, y) {
+        const ix = Math.floor(x), iy = Math.floor(y);
+        const fx = x - ix, fy = y - iy;
+        const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+        return lerp(
+          lerp(hash2(ix, iy), hash2(ix + 1, iy), ux),
+          lerp(hash2(ix, iy + 1), hash2(ix + 1, iy + 1), ux),
+          uy
+        );
+      }
+      function fbm(x, y) {
+        return vNoise(x, y) * 0.54 + vNoise(x * 2.05, y * 2.05) * 0.3 + vNoise(x * 4.15, y * 4.15) * 0.16;
+      }
+
+      let seed = 64036020;
+      const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+      const randR = (a, b) => a + rand() * (b - a);
+
+      const mask = new Uint8Array(PW * PH);
+      const noiseBuf = new Float32Array(PW * PH);
+      const strataBuf = new Float32Array(PW * PH);
+
+      const UPPER_TOP_Y = 88;
+      const MID_LEDGE_Y = 157;
+      const POOL_TOP_Y = 249;
+
+      const fallLedges = [
+        { x0: 318, x1: 371, y: 155, h: 6 },
+        { x0: 396, x1: 452, y: 162, h: 6 }
+      ];
+
+      for (let y = 0; y < PH; y++) {
+        for (let x = 0; x < PW; x++) {
+          const i = y * PW + x;
+          const n = fbm(x * 0.027, y * 0.027);
+          const nf = vNoise(x * 0.11, y * 0.11);
+          noiseBuf[i] = n * 0.64 + nf * 0.36;
+          strataBuf[i] = (Math.sin(y * 0.21 + n * 4.5 + x * 0.01) * 0.5 + 0.5) * 0.72 + vNoise(x * 0.17, y * 0.06) * 0.28;
+
+          let m = 0;
+          const farY = 97 + Math.sin(x * 0.0165) * 17 + Math.cos(x * 0.048) * 8 + n * 16;
+          if (y > farY) m = 1;
+
+          const leftEdge = 304 - Math.max(0, 153 - y) * 0.44 + Math.sin(y * 0.042) * 13 + (n - 0.5) * 18;
+          const leftTop = 37 + Math.max(0, x - 120) * 0.28 + (n - 0.5) * 14;
+          if (x < leftEdge && y > leftTop && y < 271) m = 2;
+
+          const rightEdge = 478 + Math.max(0, 153 - y) * 0.46 + Math.cos(y * 0.039) * 14 + (n - 0.5) * 18;
+          const rightTop = 27 + Math.max(0, PW - 120 - x) * 0.3 + (n - 0.5) * 14;
+          if (x > rightEdge && y > rightTop && y < 275) m = 3;
+
+          if (x >= 292 && x <= 491 && y >= UPPER_TOP_Y - 12 && y < POOL_TOP_Y + 7 && m < 2) m = 2;
+
+          if (y >= UPPER_TOP_Y && y < MID_LEDGE_Y + 16) {
+            const fL = 339 + Math.sin(y * 0.048) * 4 + (nf - 0.5) * 4;
+            const fR = 444 + Math.cos(y * 0.045) * 4 + (nf - 0.5) * 4;
+            if (x >= fL && x <= fR) m = 5;
+          }
+          if (y >= MID_LEDGE_Y && y < POOL_TOP_Y) {
+            const mL = 308 + Math.sin(y * 0.042) * 5 + (nf - 0.5) * 4;
+            const mR = 476 + Math.cos(y * 0.038) * 5 + (nf - 0.5) * 4;
+            if (x >= mL && x <= mR) {
+              const splitX = 392 + Math.sin(y * 0.057) * 7;
+              m = (Math.abs(x - splitX) < (y < 197 ? 8 : 5) && y > 164 && y < 238) ? 4 : 6;
+            }
+          }
+          for (const ld of fallLedges) {
+            if (x >= ld.x0 && x <= ld.x1 && y >= ld.y && y <= ld.y + ld.h) {
+              if (y >= ld.y + Math.sin((x - ld.x0) * 0.13) * 1.6) m = 4;
+            }
+          }
+          if (y >= POOL_TOP_Y) m = 7;
+
+          const leftBankY = 256 + Math.pow(Math.max(0, x - 8) / 273, 1.18) * 82 + Math.sin(x * 0.03) * 3.5 + (n - 0.5) * 5;
+          if (x < 304 && y >= leftBankY) m = 8;
+
+          const rightBankY = 292 + Math.max(0, PW - x) * 0.34 + (n - 0.5) * 8;
+          if (x > 512 && y >= rightBankY) m = 8;
+
+          if (x < 256 && y >= 335 - Math.max(0, 140 - x) * 0.14) m = 8;
+          mask[i] = m;
+        }
+      }
+
+      const rockPixels = Array.from({ length: 520 }, () => {
+        let x = 0, y = 0, m = 0;
+        for (let tries = 0; tries < 10; tries++) {
+          x = (randR(8, PW - 8)) | 0;
+          y = (randR(36, POOL_TOP_Y + 8)) | 0;
+          m = mask[y * PW + x];
+          if (m === 2 || m === 3 || m === 4) break;
+        }
+        return { x, y, w: rand() > 0.7 ? 4 : 2, h: rand() > 0.75 ? 3 : 2, shade: randR(-0.35, 0.35) };
+      });
+
+      let cycleTime = 0, animTime = 0, paused = false;
+      let lastNow = performance.now();
+      let fpsFrames = 0, fpsTimer = 0;
+      let wWinter = 1, wSpring = 0, wNight = 0, wDay = 1, wFirefly = 0;
+      let lastBgW = -1, lastBgN = -1;
+
+      function updateBackgroundCache() {
+        if (Math.abs(wWinter - lastBgW) < 0.015 && Math.abs(wNight - lastBgN) < 0.015) return;
+        lastBgW = wWinter;
+        lastBgN = wNight;
+
+        const zC = lerpC(lerpC([154,182,214], [90,166,236], wSpring), lerpC([10,20,44], [16,15,50], wSpring), wNight);
+        const hC = lerpC(lerpC([224,236,248], [220,240,252], wSpring), lerpC([36,54,90], [48,46,94], wSpring), wNight);
+
+        for (let y = 0; y < PH; y++) {
+          const s = smooth(clamp(y / 165, 0, 1));
+          const sr = lerp(zC[0], hC[0], s), sg = lerp(zC[1], hC[1], s), sb = lerp(zC[2], hC[2], s);
+
+          for (let x = 0; x < PW; x++) {
+            const i = y * PW + x;
+            const m = mask[i];
+            const n = noiseBuf[i];
+            const st = strataBuf[i];
+            let r = sr, g = sg, b = sb;
+
+            if (m === 1) {
+              const h = 0.74 + n * 0.22;
+              r = lerp(lerp(136,152,wWinter), lerp(30,36,wWinter), wNight) * h;
+              g = lerp(lerp(160,168,wWinter), lerp(38,50,wWinter), wNight) * h;
+              b = lerp(lerp(190,194,wWinter), lerp(72,86,wWinter), wNight) * h;
+            } else if (m === 2 || m === 3 || m === 4) {
+              const cr = smoothstep(0.24, 0.66, n) * 0.56 + 0.44;
+              const side = m === 2 ? 1.08 : 0.92;
+              r = lerp(138 + st * 44, 114 + st * 30, wWinter) * cr * side;
+              g = lerp(96 + st * 32, 108 + st * 28, wWinter) * cr * side;
+              b = lerp(78 + st * 22, 126 + st * 34, wWinter) * cr * side;
+              r = lerp(r, r * 0.34 + 12, wNight);
+              g = lerp(g, g * 0.38 + 16, wNight);
+              b = lerp(b, b * 0.56 + 32, wNight);
+              if (m === 4 || (st > 0.78 && n > 0.5)) {
+                if (wWinter > 0.04) {
+                  r = lerp(r, lerp(238,138,wNight), wWinter * 0.74);
+                  g = lerp(g, lerp(244,160,wNight), wWinter * 0.74);
+                  b = lerp(b, lerp(254,202,wNight), wWinter * 0.74);
+                }
+                if (wSpring > 0.04) {
+                  r = lerp(r, lerp(62,22,wNight), wSpring * 0.68);
+                  g = lerp(g, lerp(128,48,wNight), wSpring * 0.68);
+                  b = lerp(b, lerp(56,36,wNight), wSpring * 0.68);
+                }
+              }
+            } else if (m === 5 || m === 6) {
+              const band = Math.sin(x * 0.24 + n * 5) * 0.5 + 0.5;
+              r = lerp(lerp(56,144,wWinter), lerp(28,58,wWinter), wNight) + band * 16;
+              g = lerp(lerp(168,206,wWinter), lerp(72,110,wWinter), wNight) + band * 18;
+              b = lerp(lerp(226,244,wWinter), lerp(140,184,wWinter), wNight) + band * 12;
+            } else if (m === 7) {
+              r = lerp(lerp(42,112,wWinter), lerp(18,40,wNight), wNight);
+              g = lerp(lerp(124,162,wWinter), lerp(44,72,wNight), wNight);
+              b = lerp(lerp(188,210,wWinter), lerp(98,132,wNight), wNight);
+              const refl = smoothstep(290, 326, x) * smoothstep(495, 460, x) * smoothstep(PH, POOL_TOP_Y, y) * 0.36;
+              r = lerp(r, lerp(214,156,wNight), refl);
+              g = lerp(g, lerp(244,196,wNight), refl);
+              b = lerp(b, 255, refl);
+            } else if (m === 8) {
+              const sl = smoothstep(245, PH, y);
+              const patch = vNoise(x * 0.08, y * 0.08);
+              r = lerp(64 + patch * 28, 222 + patch * 24, wWinter) * (0.84 + 0.16 * sl);
+              g = lerp(128 + patch * 36, 232 + patch * 20, wWinter) * (0.84 + 0.16 * sl);
+              b = lerp(54 + patch * 18, 248, wWinter) * (0.84 + 0.16 * sl);
+              r = lerp(r, r * 0.3 + 10, wNight);
+              g = lerp(g, g * 0.36 + 16, wNight);
+              b = lerp(b, b * 0.52 + 30, wNight);
+              const dr = Math.hypot((x - 103) * 0.65, y - 318);
+              if (dr < 58) { const sh = 0.66 + 0.34 * (dr / 58); r *= sh; g *= sh; b *= sh; }
+            }
+
+            const p = i << 2;
+            bgPx[p] = clamp(r, 0, 255);
+            bgPx[p + 1] = clamp(g, 0, 255);
+            bgPx[p + 2] = clamp(b, 0, 255);
+            bgPx[p + 3] = 255;
+          }
+        }
+        bgCtx.putImageData(bgImg, 0, 0);
+      }
+
+      const stars = Array.from({ length: 190 }, () => ({
+        x: (randR(0, PW))|0, y: (randR(0, 145))|0, p: randR(0, TAU), s: randR(1, 3), big: rand() > 0.82
+      })).filter(s => mask[s.y * PW + s.x] === 0);
+
+      const clouds = Array.from({ length: 10 }, () => ({
+        x: randR(-110, PW + 110), y: randR(14, 72), w: randR(60, 130), h: randR(10, 22), spd: randR(3, 7)
+      }));
+
+      const icicles = Array.from({ length: 38 }, () => ({
+        x: randR(484, PW - 22)|0, y: randR(46, 138)|0, len: randR(14, 36)
+      }));
+
+      const vines = Array.from({ length: 28 }, (_, i) => ({
+        x: i < 14 ? randR(30, 296) : randR(488, PW - 30), y: randR(46, 138), len: randR(22, 54), p: randR(0, TAU), s: randR(1.2, 2.2)
+      }));
+
+      const streaks = Array.from({ length: 185 }, (_, i) => {
+        const lower = i >= 65;
+        return {
+          x: lower ? randR(310, 474) : randR(340, 443),
+          y: randR(0, lower ? 92 : 70),
+          w: rand() > 0.65 ? 3 : 2,
+          len: randR(10, 32),
+          spd: lower ? randR(82, 145) : randR(58, 96),
+          lower,
+          alpha: randR(0.28, 0.82)
+        };
+      });
+
+      const foamPixels = Array.from({ length: 140 }, () => ({
+        x: randR(310, 474), y: randR(UPPER_TOP_Y, POOL_TOP_Y + 24),
+        w: rand() > 0.7 ? 5 : 3, h: rand() > 0.7 ? 3 : 2,
+        phase: randR(0, TAU), spd: randR(3, 7)
+      }));
+
+      const spray = Array.from({ length: 92 }, () => ({
+        x: randR(308, 476), y: POOL_TOP_Y + randR(-10, 12),
+        vx: randR(-24, 24), vy: randR(-26, -8),
+        life: rand(), spd: randR(0.55, 1.05), r: randR(4, 11)
+      }));
+
+      const snow = Array.from({ length: 520 }, () => ({
+        x: randR(0, PW), y: randR(0, PH), d: randR(0.35, 1), p: randR(0, TAU)
+      }));
+
+      const petals = Array.from({ length: 460 }, () => ({
+        x: randR(-20, PW + 20), y: randR(0, PH),
+        vx: randR(10, 24), vy: randR(12, 26),
+        p: randR(0, TAU), spin: randR(1.4, 3.2),
+        w: rand() > 0.68 ? 4 : 3, h: rand() > 0.75 ? 3 : 2,
+        t: rand()
+      }));
+
+      const fireflies = Array.from({ length: 96 }, (_, i) => {
+        const nearBench = i < 34;
+        const nearPool = !nearBench && i < 66;
+        return {
+          x: nearBench ? randR(110, 290) : nearPool ? randR(270, 520) : randR(36, PW - 36),
+          y: nearBench ? randR(255, PH - 14) : nearPool ? randR(210, PH - 18) : randR(150, PH - 12),
+          vx: randR(-9, 9), vy: randR(-6, 6), p: randR(0, TAU), ps: randR(1.6, 3.2),
+          zone: nearBench ? 1 : nearPool ? 2 : 0
+        };
+      });
+
+      const birds = Array.from({ length: 6 }, () => ({
+        x: randR(160, 540), y: randR(24, 70), spd: randR(14, 24), p: randR(0, TAU)
+      }));
+
+      const dragons = [
+        { spd: 0.22, p: 0.0, segs: 30, amp: 15, cy: 50, sc: 1.0 },
+        { spd: 0.17, p: 3.14, segs: 26, amp: 12, cy: 72, sc: 0.84 }
+      ];
+
+      const treeBranches = [
+        [103,318,75,336,10.5,4.2,0], [75,336,44,350,4.2,1.6,0],
+        [103,319,107,342,9.2,3.6,0], [107,342,139,352,3.6,1.4,0],
+        [108,316,144,332,8.6,3.4,0], [144,332,182,342,3.4,1.4,0],
+        [103,323,98,283,15.5,12.6,0], [98,283,94,240,12.6,9.8,0.08],
+        [94,240,98,198,9.8,7.4,0.18], [98,198,104,158,7.4,5.4,0.3],
+        [95,230,70,208,6.4,3.8,0.36], [70,208,48,179,3.8,1.6,0.62],
+        [99,214,132,195,6.2,3.6,0.38], [132,195,179,176,3.6,1.5,0.7],
+        [101,182,81,147,5.4,3.0,0.5], [81,147,59,110,3.0,1.4,0.82],
+        [104,177,131,142,5.0,2.8,0.54], [131,142,168,115,2.8,1.2,0.88],
+        [168,115,204,99,1.5,0.8,0.98], [131,142,144,94,2.4,1.1,0.92]
+      ];
+
+      const canopy = [];
+      const zones = [
+        [44,182,28,36,0.75], [56,154,32,42,0.82], [74,126,35,48,0.88],
+        [98,106,38,54,0.92], [128,98,38,54,0.95], [158,104,36,50,0.96],
+        [186,120,34,46,0.98], [208,144,30,40,1.0],  [218,172,26,34,1.0],
+        [72,172,34,44,0.78], [104,158,38,48,0.76], [136,152,38,48,0.8],
+        [168,158,36,46,0.86], [196,176,30,38,0.92], [64,204,26,32,0.68],
+        [114,192,30,36,0.66], [158,194,28,34,0.74], [146,84,26,34,0.98]
+      ];
+      for (const [cx, cy, rad, cnt, sw] of zones) {
+        for (let i = 0; i < cnt; i++) {
+          const a = randR(0, TAU), d = Math.sqrt(rand()) * rad;
+          const ox = Math.cos(a) * d, oy = Math.sin(a) * d * 0.72;
+          const hs = (rad - oy) / (rad * 2) - ox / (rad * 4.2);
+          const tier = (d > rad * 0.72 && rand() < 0.48) ? 3 : hs < 0.34 ? 0 : hs > 0.64 ? 2 : 1;
+          canopy.push({
+            x: cx + ox, y: cy + oy,
+            r: tier === 0 ? randR(7.5, 12.5) : tier === 1 ? randR(6.0, 10.2) : tier === 2 ? randR(4.2, 7.6) : randR(3.0, 5.4),
+            tier, tone: rand(), p: randR(0, TAU), sw
+          });
+        }
+      }
+      canopy.sort((a, b) => a.tier - b.tier || a.y - b.y);
+
+      const grass = Array.from({ length: 240 }, () => ({
+        x: rand() < 0.82 ? randR(8, 280) : randR(520, PW - 8),
+        y: randR(258, PH - 3), h: randR(5, 12), p: randR(0, TAU), fl: rand() > 0.65 ? (rand()*3)|0 : -1
+      })).filter(g => mask[(g.y|0) * PW + (g.x|0)] === 8);
+
+      let wWinterFirefly = 0;
+
+      function updateCycle(ct) {
+        const t = ((ct % LOOP_SEC) + LOOP_SEC) % LOOP_SEC;
+        wSpring = smoothstep(8.5, 11.5, t);
+        wWinter = 1 - wSpring;
+
+        const lt = t % 10;
+        wNight = lt < 3.8 ? 0 : lt < 5.2 ? smoothstep(3.8, 5.2, lt) : lt < 8.8 ? 1 : 1 - smoothstep(8.8, 10, lt);
+        wDay = 1 - wNight;
+
+        const winterLateNight = smoothstep(5.3, 8.6, lt) * wNight * wWinter;
+        wWinterFirefly = winterLateNight;
+
+        const springNightFirefly = smoothstep(6.2, 9.8, t) * wNight * 0.92;
+        wFirefly = clamp(Math.max(winterLateNight * 0.95, springNightFirefly, wSpring * wNight), 0, 1);
+
+        elCountdown.textContent = `${Math.max(0, LOOP_SEC - t).toFixed(2)}s`;
+        elProgress.style.width = `${((t / LOOP_SEC) * 100).toFixed(1)}%`;
+
+        const label = t >= 10
+          ? (wNight >= 0.5 ? 'Spring Night' : 'Spring Day')
+          : (wNight >= 0.5 ? 'Winter Night' : 'Winter Day');
+        elSeasonPill.textContent = label;
+        elPhase.textContent = label.toLowerCase();
+      }
+
+      function renderSpringDragonBanner(t) {
+        if (wSpring < 0.08) return;
+        const alpha = smoothstep(0.08, 0.55, wSpring) * (0.86 + 0.14 * Math.sin(t * 2.2));
+        const bob = Math.sin(t * 1.6) * 2.2;
+        const w = 392;
+        const h = 24;
+        const x = Math.round((PW - w) * 0.5);
+        const y = Math.round(11 + bob);
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+
+        ctx.fillStyle = wNight > 0.5 ? 'rgba(18, 14, 42, 0.62)' : 'rgba(255, 245, 250, 0.68)';
+        pxRect(x, y, w, h);
+
+        ctx.strokeStyle = wNight > 0.5 ? 'rgba(253, 224, 71, 0.72)' : 'rgba(244, 114, 182, 0.78)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 9px monospace';
+        ctx.fillStyle = wNight > 0.5 ? '#fde68a' : '#9d174d';
+        ctx.fillText('2027 • CHÚC CHỊ NĂM MỚI AN KHANG, RỰC RỠ NHƯ HOA ANH ĐÀO', x + w * 0.5, y + h * 0.5 + 0.5);
+
+        ctx.restore();
+      }
+
+      function renderFrame(t, dt) {
+        updateBackgroundCache();
+        ctx.drawImage(bgCanvas, 0, 0);
+
+        for (const rp of rockPixels) {
+          const base = rp.shade > 0 ? 235 : 16;
+          const a = Math.abs(rp.shade) * (0.36 + 0.24 * wDay);
+          ctx.fillStyle = rgb(base, base + 4, base + 12, a);
+          pxRect(rp.x, rp.y, rp.w, rp.h);
+        }
+
+        if (wNight > 0.04) {
+          for (const s of stars) {
+            const tw = 0.45 + 0.55 * Math.sin(t * 1.4 * s.s + s.p);
+            ctx.fillStyle = rgb(235, 245, 255, wNight * tw);
+            pxRect(s.x, s.y, s.big ? 2 : 1, s.big ? 2 : 1);
+          }
+          const grad = ctx.createRadialGradient(338, 45, 10, 338, 45, 58);
+          grad.addColorStop(0, rgb(180, 210, 255, wNight * 0.42));
+          grad.addColorStop(1, 'rgba(180,210,255,0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath(); ctx.arc(338, 45, 58, 0, TAU); ctx.fill();
+
+          ctx.fillStyle = rgb(242, 246, 255, wNight);
+          ctx.beginPath(); ctx.arc(338, 45, 16, 0, TAU); ctx.fill();
+        }
+
+        ctx.fillStyle = rgb(
+          lerp(lerp(255,224,wWinter), 80, wNight),
+          lerp(lerp(252,232,wWinter), 96, wNight),
+          lerp(lerp(255,246,wWinter), 144, wNight),
+          0.26 * (0.45 + 0.55 * wDay)
+        );
+        for (const c of clouds) {
+          const cx = ((c.x + t * c.spd) % (PW + 220)) - 110;
+          ctx.beginPath();
+          ctx.ellipse(cx, c.y, c.w * 0.5, c.h * 0.5, 0, 0, TAU);
+          ctx.fill();
+        }
+
+        if (wWinter > 0.05) {
+          ctx.fillStyle = rgb(lerp(228,150,wNight), lerp(242,180,wNight), 255, 0.88 * wWinter);
+          for (const ic of icicles) pxRect(ic.x, ic.y, 2, ic.len * wWinter);
+        }
+        if (wSpring > 0.05) {
+          ctx.strokeStyle = rgb(lerp(54,22,wNight), lerp(128,50,wNight), lerp(48,36,wNight), 0.92 * wSpring);
+          ctx.lineWidth = 2;
+          for (const v of vines) {
+            const sw = Math.sin(t * v.s + v.p) * 3.5;
+            ctx.beginPath();
+            ctx.moveTo(v.x, v.y);
+            ctx.quadraticCurveTo(v.x + sw * 0.4, v.y + v.len * 0.5, v.x + sw, v.y + v.len * wSpring);
+            ctx.stroke();
+          }
+        }
+
+        for (const s of streaks) {
+          s.y += s.spd * dt;
+          const maxH = s.lower ? 92 : 70;
+          if (s.y > maxH) s.y -= maxH;
+          const sy = (s.lower ? MID_LEDGE_Y : UPPER_TOP_Y) + s.y;
+          ctx.fillStyle = rgb(lerp(248,195,wNight), lerp(253,220,wNight), 255, s.alpha);
+          pxRect(s.x, sy, s.w, Math.min(s.len, (s.lower ? POOL_TOP_Y : MID_LEDGE_Y + 6) - sy));
+        }
+
+        for (const fp of foamPixels) {
+          const pulse = 0.45 + 0.55 * Math.sin(t * fp.spd + fp.phase);
+          ctx.fillStyle = rgb(lerp(250,202,wNight), lerp(254,226,wNight), 255, pulse * 0.68);
+          pxRect(fp.x + Math.sin(t * 2 + fp.phase) * 3, fp.y, fp.w, fp.h);
+        }
+
+        ctx.fillStyle = rgb(lerp(250,200,wNight), lerp(254,224,wNight), 255, 0.88);
+        pxRect(339, UPPER_TOP_Y, 105, 6);
+        pxRect(308, MID_LEDGE_Y, 168, 6);
+
+        ctx.strokeStyle = rgb(lerp(240,185,wNight), lerp(250,215,wNight), 255, 0.34);
+        ctx.lineWidth = 2;
+        for (let k = 0; k < 5; k++) {
+          const r = ((t * 30 + k * 34) % 150) + 10;
+          ctx.beginPath();
+          ctx.ellipse(392, POOL_TOP_Y + 6, r, r * 0.24, 0, 0, Math.PI);
+          ctx.stroke();
+        }
+
+        for (const p of spray) {
+          p.life += dt * p.spd;
+          if (p.life >= 1) { p.life = 0; p.x = randR(308, 476); p.y = POOL_TOP_Y + randR(-6, 8); }
+          const px = p.x + p.vx * p.life;
+          const py = p.y + p.vy * p.life;
+          ctx.fillStyle = rgb(lerp(246,188,wNight), lerp(252,214,wNight), 255, Math.sin(p.life * Math.PI) * 0.42);
+          ctx.beginPath(); ctx.arc(px, py, p.r * (0.6 + p.life * 0.7), 0, TAU); ctx.fill();
+        }
+
+        const wind = Math.sin(t * 1.1) * 1.8 + Math.sin(t * 2.0) * 0.7;
+        ctx.lineCap = 'round';
+        for (const [x1, y1, x2, y2, rS, rE, sw] of treeBranches) {
+          ctx.strokeStyle = rgb(lerp(72,38,wNight), lerp(48,28,wNight), lerp(40,26,wNight));
+          ctx.lineWidth = (rS + rE) * 0.9;
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2 + wind * sw, y2); ctx.stroke();
+
+          if (wWinter > 0.15 && rS > 2.5) {
+            ctx.strokeStyle = rgb(lerp(244,160,wNight), lerp(250,184,wNight), 255, wWinter * 0.72);
+            ctx.lineWidth = Math.max(1.5, rE * 0.45);
+            ctx.beginPath(); ctx.moveTo(x1, y1 - rS * 0.45); ctx.lineTo(x2 + wind * sw, y2 - rE * 0.45); ctx.stroke();
+          }
+        }
+
+        for (const cl of canopy) {
+          const cx = cl.x + wind * cl.sw + Math.sin(t * 1.45 + cl.p) * 1.0;
+          const cy = cl.y + Math.cos(t * 1.2 + cl.p) * 0.5;
+          let sR, sG, sB, wR, wG, wB;
+          if (cl.tier === 0) {
+            sR = lerp(148,80,wNight); sG = lerp(58,46,wNight); sB = lerp(106,104,wNight);
+            wR = lerp(124,60,wNight); wG = lerp(152,80,wNight); wB = lerp(198,128,wNight);
+          } else if (cl.tier === 1) {
+            sR = lerp(236+cl.tone*14,154,wNight); sG = lerp(136+cl.tone*22,102,wNight); sB = lerp(186,166,wNight);
+            wR = lerp(214,134,wNight); wG = lerp(230,160,wNight); wB = lerp(250,206,wNight);
+          } else if (cl.tier === 2) {
+            sR = lerp(255,216,wNight); sG = lerp(208,166,wNight); sB = lerp(230,214,wNight);
+            wR = lerp(246,176,wNight); wG = lerp(251,202,wNight); wB = 255;
+          } else {
+            sR = lerp(255,232,wNight); sG = lerp(232,190,wNight); sB = lerp(244,228,wNight);
+            wR = 255; wG = 255; wB = 255;
+          }
+          ctx.fillStyle = rgb(lerp(sR, wR, wWinter), lerp(sG, wG, wWinter), lerp(sB, wB, wWinter), cl.tier === 3 ? 0.86 : 0.98);
+          ctx.beginPath(); ctx.ellipse(cx, cy, cl.r, cl.r * 0.78, 0, 0, TAU); ctx.fill();
+        }
+
+        const bx = 166, by = 310;
+        const wR = lerp(136, 62, wNight), wG = lerp(88, 44, wNight), wB = lerp(54, 34, wNight);
+        const wDarkR = wR * 0.66, wDarkG = wG * 0.66, wDarkB = wB * 0.66;
+        const wHiR = Math.min(255, wR * 1.18), wHiG = Math.min(255, wG * 1.16), wHiB = Math.min(255, wB * 1.14);
+
+        ctx.fillStyle = rgb(10, 16, 26, 0.34);
+        pxRect(bx - 2, by + 13, 56, 4);
+
+        ctx.fillStyle = rgb(wDarkR, wDarkG, wDarkB);
+        pxRect(bx + 4, by + 4, 5, 11);
+        pxRect(bx + 43, by + 4, 5, 11);
+        pxRect(bx + 1, by - 12, 4, 24);
+        pxRect(bx + 47, by - 12, 4, 24);
+
+        ctx.fillStyle = rgb(wR * 0.84, wG * 0.84, wB * 0.84);
+        pxRect(bx + 8, by + 10, 36, 2);
+
+        ctx.fillStyle = rgb(wHiR, wHiG, wHiB);
+        pxRect(bx + 3, by - 10, 46, 3);
+        ctx.fillStyle = rgb(wR, wG, wB);
+        pxRect(bx + 3, by - 5, 46, 3);
+
+        ctx.fillStyle = rgb(wHiR, wHiG, wHiB);
+        pxRect(bx + 1, by + 1, 50, 3);
+        ctx.fillStyle = rgb(wDarkR, wDarkG, wDarkB);
+        pxRect(bx + 1, by + 4, 50, 2);
+
+        if (wWinter > 0.12) {
+          ctx.fillStyle = rgb(lerp(246,168,wNight), lerp(251,192,wNight), 255, wWinter * 0.94);
+          pxRect(bx + 1, by - 13, 4, 2);
+          pxRect(bx + 47, by - 13, 4, 2);
+          pxRect(bx + 3, by - 11, 46, 2);
+          pxRect(bx + 3, by - 6, 46, 1);
+          pxRect(bx + 1, by, 50, 2);
+        }
+
+        if (wNight > 0.25) {
+          const gBench = ctx.createRadialGradient(bx + 26, by + 2, 4, bx + 26, by + 2, 42);
+          gBench.addColorStop(0, rgb(255, 214, 118, wNight * 0.22));
+          gBench.addColorStop(1, 'rgba(255,214,118,0)');
+          ctx.fillStyle = gBench;
+          ctx.beginPath(); ctx.arc(bx + 26, by + 2, 42, 0, TAU); ctx.fill();
+        }
+
+        for (const g of grass) {
+          const sw = Math.sin(t * 2.1 + g.p) * 1.1;
+          ctx.strokeStyle = rgb(lerp(lerp(64,220,wWinter), lerp(22,120,wWinter), wNight), lerp(lerp(136,230,wWinter), lerp(48,140,wWinter), wNight), lerp(lerp(56,246,wWinter), lerp(36,178,wWinter), wNight));
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(g.x, g.y); ctx.lineTo(g.x + sw, g.y - g.h); ctx.stroke();
+          if (g.fl >= 0 && wSpring > 0.25) {
+            ctx.fillStyle = g.fl === 0 ? '#ffc8dc' : g.fl === 1 ? '#fff4a2' : '#eef6ff';
+            pxRect(g.x + sw, g.y - g.h, 2, 2);
+          }
+        }
+
+        for (let di = 0; di < dragons.length; di++) {
+          const dr = dragons[di];
+          const c = di === 0
+            ? lerpC([236,248,255], [255,224,118], wSpring)
+            : lerpC([186,216,255], [248,128,168], wSpring);
+          for (let i = dr.segs - 1; i >= 0; i--) {
+            const u = i / (dr.segs - 1);
+            const tr = ((t * dr.spd + dr.p) % 1.34) - 0.17;
+            const x = (tr - u * 0.42) * (PW + 180) - 90;
+            if (x < -28 || x > PW + 28) continue;
+            const y = dr.cy + Math.sin(tr * TAU * 1.4 - u * 6.8 + dr.p) * dr.amp - u * 6;
+            const r = (1.8 + Math.sin((1 - u) * Math.PI * 0.85 + 0.25) * 4.4) * dr.sc;
+            ctx.fillStyle = rgb(c[0], c[1], c[2], 0.94);
+            ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+            if (i === 0) {
+              ctx.fillStyle = '#ffffa0';
+              pxRect(x + 1, y - 2, 2, 2);
+            }
+          }
+        }
+
+        renderSpringDragonBanner(t);
+
+        if (wWinter > 0.04) {
+          ctx.fillStyle = rgb(lerp(255,204,wNight), lerp(255,222,wNight), 255, wWinter * 0.9);
+          for (const sf of snow) {
+            sf.x += (Math.sin(t * 0.9 + sf.p) * 14 - 7) * sf.d * dt;
+            sf.y += (18 + sf.d * 26) * dt;
+            if (sf.y > PH) { sf.y = -2; sf.x = randR(0, PW); }
+            if (sf.x < 0) sf.x = PW;
+            pxRect(sf.x, sf.y, sf.d > 0.78 ? 2 : 1, sf.d > 0.78 ? 2 : 1);
+          }
+        }
+
+        if (wSpring > 0.04) {
+          const pAlpha = wSpring * (0.58 + 0.42 * wDay);
+          for (const pt of petals) {
+            const sway = Math.sin(t * pt.spin + pt.p);
+            pt.x += (pt.vx + sway * 11) * dt;
+            pt.y += (pt.vy + Math.cos(t * 1.4 + pt.p) * 3.5) * dt;
+            if (pt.y > PH + 6 || pt.x > PW + 14) {
+              pt.x = randR(-24, PW - 30);
+              pt.y = randR(-14, -4);
+            }
+            const flip = Math.max(0.35, Math.abs(Math.cos(t * pt.spin + pt.p)));
+            const pw = Math.max(1, pt.w * flip);
+            const ph = pt.h;
+            const r = pt.t > 0.65 ? 255 : pt.t > 0.25 ? 252 : 244;
+            const g = pt.t > 0.65 ? 214 : pt.t > 0.25 ? 168 : 126;
+            const b = pt.t > 0.65 ? 232 : pt.t > 0.25 ? 204 : 176;
+            ctx.fillStyle = rgb(r, g, b, pAlpha);
+            pxRect(pt.x, pt.y, pw, ph);
+            if (pt.w >= 4 && flip > 0.7) {
+              ctx.fillStyle = rgb(255, 245, 250, pAlpha * 0.65);
+              pxRect(pt.x, pt.y, 1, 1);
+            }
+          }
+        }
+
+        const ffVis = Math.max(wWinterFirefly * 0.95, wFirefly * (0.15 + 0.85 * wNight));
+        if (ffVis > 0.02) {
+          for (const ff of fireflies) {
+            ff.x += (ff.vx * 0.4 + Math.sin(t + ff.p) * 12) * dt;
+            ff.y += (ff.vy * 0.4 + Math.cos(t * 1.2 + ff.p) * 8) * dt;
+            if (ff.zone === 1) {
+              if (ff.x < 105) ff.x = 295; if (ff.x > 300) ff.x = 110;
+              if (ff.y < 252) ff.y = PH - 14; if (ff.y > PH - 10) ff.y = 258;
+            } else if (ff.zone === 2) {
+              if (ff.x < 265) ff.x = 525; if (ff.x > 530) ff.x = 270;
+              if (ff.y < 208) ff.y = PH - 14; if (ff.y > PH - 10) ff.y = 214;
+            } else {
+              if (ff.x < 12) ff.x = PW - 12; if (ff.x > PW - 12) ff.x = 12;
+              if (ff.y < 145) ff.y = PH - 12; if (ff.y > PH - 12) ff.y = 150;
+            }
+            const pulse = 0.25 + 0.75 * Math.pow(Math.sin(t * ff.ps + ff.p) * 0.5 + 0.5, 1.35);
+            const a = pulse * ffVis;
+            ctx.fillStyle = rgb(255, 224, 96, a * 0.46);
+            ctx.beginPath(); ctx.arc(ff.x, ff.y, 5.2, 0, TAU); ctx.fill();
+            ctx.fillStyle = rgb(255, 250, 178, a);
+            pxRect(ff.x, ff.y, 2, 2);
+          }
+        }
+
+        if (wDay > 0.2) {
+          ctx.fillStyle = rgb(44, 52, 68, wDay * 0.82);
+          for (const b of birds) {
+            b.x += b.spd * dt;
+            if (b.x > PW + 16) b.x = -16;
+            const wg = Math.sin(t * 7.5 + b.p) > 0 ? -1 : 1;
+            pxRect(b.x, b.y, 2, 2);
+            pxRect(b.x - 2, b.y + wg, 2, 1);
+            pxRect(b.x + 2, b.y + wg, 2, 1);
+          }
+        }
+
+        const activeFf = Math.round(fireflies.length * clamp(ffVis, 0, 1));
+        if (ffVis > 0.14 && wNight >= 0.35) {
+          elExtra.innerHTML = `fireflies <b style="color:#fde047;font-weight:600;">${activeFf}</b>`;
+        } else if (wWinter >= 0.5) {
+          elExtra.innerHTML = wNight >= 0.5
+            ? `stars <b style="color:#f8fafc;font-weight:600;">${stars.length}</b>`
+            : 'snow <b style="color:#f8fafc;font-weight:600;">520</b>';
+        } else {
+          elExtra.innerHTML = `petals <b style="color:#f8fafc;font-weight:600;">${petals.length}</b>`;
+        }
+      }
+
+      // --- Piano lo-fi chill mô phỏng vibe video 1000035545.mp4 (Web Audio API) ---
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      let actx = null, master = null, lpFilter = null, stepTimer = null, musicOn = false, stepIdx = 0;
+
+      const bars = [
+        { bass: 130.81, chord: [261.63, 329.63, 392.00, 493.88], arp: [523.25, 493.88, 392.00, 329.63] },
+        { bass: 110.00, chord: [220.00, 261.63, 329.63, 392.00], arp: [440.00, 392.00, 329.63, 293.66] },
+        { bass: 146.83, chord: [293.66, 349.23, 440.00, 523.25], arp: [523.25, 440.00, 392.00, 349.23] },
+        { bass: 196.00, chord: [196.00, 246.94, 293.66, 392.00], arp: [392.00, 329.63, 293.66, 246.94] }
+      ];
+
+      function initMusic() {
+        if (!AudioCtx || actx) return;
+        actx = new AudioCtx();
+        lpFilter = actx.createBiquadFilter();
+        lpFilter.type = 'lowpass';
+        lpFilter.frequency.value = 1350;
+        lpFilter.Q.value = 0.7;
+
+        master = actx.createGain();
+        master.gain.value = 0.52;
+        lpFilter.connect(master).connect(actx.destination);
+
+        // Tiếng thác nước nền rất mỏng
+        const nBuf = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate);
+        const nData = nBuf.getChannelData(0);
+        let last = 0;
+        for (let i = 0; i < nData.length; i++) {
+          last = (last + 0.03 * (Math.random() * 2 - 1)) / 1.03;
+          nData[i] = last;
+        }
+        const nSrc = actx.createBufferSource();
+        nSrc.buffer = nBuf;
+        nSrc.loop = true;
+        const bp = actx.createBiquadFilter();
+        bp.type = 'bandpass'; bp.frequency.value = 620; bp.Q.value = 0.6;
+        const nGain = actx.createGain(); nGain.gain.value = 0.02;
+        nSrc.connect(bp).connect(nGain).connect(master);
+        nSrc.start();
+      }
+
+      function playPianoNote(freq, dur, vel, type = 'sine') {
+        if (!actx || !musicOn || actx.state !== 'running') return;
+        const now = actx.currentTime;
+        const osc = actx.createOscillator();
+        const over = actx.createOscillator();
+        const g = actx.createGain();
+
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        over.type = 'triangle';
+        over.frequency.setValueAtTime(freq * 2, now);
+
+        const overG = actx.createGain();
+        overG.gain.value = 0.14;
+
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(vel, now + 0.035);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+        osc.connect(g);
+        over.connect(overG).connect(g);
+        g.connect(lpFilter);
+
+        osc.start(now);
+        over.start(now);
+        osc.stop(now + dur + 0.05);
+        over.stop(now + dur + 0.05);
+      }
+
+      function scheduleStep() {
+        if (!musicOn || paused) return;
+        const bar = bars[Math.floor(stepIdx / 4) % bars.length];
+        const beat = stepIdx % 4;
+        if (beat === 0) {
+          playPianoNote(bar.bass, 3.6, 0.11, 'sine');
+          bar.chord.forEach((f, i) => playPianoNote(f, 3.2, 0.042, 'triangle'));
+        }
+        const leadFreq = bar.arp[beat];
+        playPianoNote(leadFreq, 1.35, 0.068, 'sine');
+        if (beat === 2 && wSpring > 0.4) {
+          playPianoNote(leadFreq * 1.5, 1.1, 0.025, 'sine');
+        }
+        stepIdx++;
+      }
+
+      async function tryStartMusic() {
+        if (!AudioCtx) return false;
+        initMusic();
+        try {
+          await actx.resume();
+          if (actx.state === 'running') {
+            musicOn = true;
+            btnMusic.textContent = 'Music: On';
+            clearInterval(stepTimer);
+            scheduleStep();
+            stepTimer = setInterval(scheduleStep, 920);
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      function stopMusic() {
+        musicOn = false;
+        btnMusic.textContent = 'Music: Off';
+        clearInterval(stepTimer);
+        if (actx && actx.state === 'running') actx.suspend();
+      }
+
+      tryStartMusic();
+      const unlockAudio = async () => {
+        if (musicOn) return;
+        const ok = await tryStartMusic();
+        if (ok) {
+          window.removeEventListener('pointerdown', unlockAudio);
+          window.removeEventListener('keydown', unlockAudio);
+        }
+      };
+      window.addEventListener('pointerdown', unlockAudio, { passive: true });
+      window.addEventListener('keydown', unlockAudio, { passive: true });
+
+      btnMusic.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!musicOn) await tryStartMusic();
+        else stopMusic();
+      });
+
+      function resize() {
+        displayCanvas.width = Math.max(1, window.innerWidth);
+        displayCanvas.height = Math.max(1, window.innerHeight);
+        dCtx.imageSmoothingEnabled = false;
+      }
+      window.addEventListener('resize', resize);
+      resize();
+
+      btnPause.addEventListener('click', () => {
+        paused = !paused;
+        btnPause.textContent = paused ? 'Play' : 'Pause';
+        if (paused && actx && actx.state === 'running') actx.suspend();
+        else if (!paused && musicOn && actx && actx.state === 'suspended') actx.resume().catch(() => {});
+      });
+      btnReplay.addEventListener('click', () => {
+        cycleTime = 0; stepIdx = 0; paused = false; btnPause.textContent = 'Pause'; updateCycle(0);
+        if (musicOn) tryStartMusic();
+      });
+
+      function loop(now) {
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+        lastNow = now;
+        fpsFrames++; fpsTimer += dt;
+        if (fpsTimer >= 0.5) {
+          elFps.textContent = Math.round(fpsFrames / fpsTimer);
+          fpsFrames = 0; fpsTimer = 0;
+        }
+        const seasonScale = lerp(1.0, 0.62, wSpring);
+        const simDt = paused ? 0 : dt * TIME_SCALE * seasonScale;
+        if (!paused) {
+          animTime += simDt;
+          cycleTime = (cycleTime + dt * lerp(1.0, 0.82, wSpring)) % LOOP_SEC;
+        }
+        updateCycle(cycleTime);
+        renderFrame(animTime, simDt);
+
+        dCtx.imageSmoothingEnabled = false;
+        const cw = displayCanvas.width, ch = displayCanvas.height;
+        const scale = Math.min(cw / PW, ch / PH);
+        const dw = Math.floor(PW * scale), dh = Math.floor(PH * scale);
+        dCtx.clearRect(0, 0, cw, ch);
+        dCtx.drawImage(bufCanvas, (cw - dw) * 0.5, (ch - dh) * 0.5, dw, dh);
+
+        requestAnimationFrame(loop);
+      }
+
+      updateCycle(0);
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
